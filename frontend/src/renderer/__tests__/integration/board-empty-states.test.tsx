@@ -27,9 +27,9 @@ vi.mock("../../lib/bridge", () => ({
 	aoBridge: {
 		app: { chooseDirectory: chooseDirectoryMock },
 		updates: {
-			getStatus: async () => ({ state: "idle" }),
-			onStatus: () => () => undefined,
-			install: async () => undefined,
+			getStatus: vi.fn().mockResolvedValue({ state: "idle" }),
+			onStatus: vi.fn().mockReturnValue(() => undefined),
+			install: vi.fn().mockResolvedValue(undefined),
 		},
 	},
 }));
