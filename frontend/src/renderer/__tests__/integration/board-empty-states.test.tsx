@@ -23,19 +23,9 @@ vi.mock("../../lib/api-client", () => ({
 	hasTrustedApiBaseUrl: () => true,
 }));
 
-vi.mock("../../lib/bridge", () => {
-	const idleStatus = { state: "idle" };
-	return {
-		aoBridge: {
-			app: { chooseDirectory: chooseDirectoryMock },
-			updates: {
-				getStatus: vi.fn().mockResolvedValue(idleStatus),
-				onStatus: vi.fn().mockReturnValue(() => undefined),
-				install: vi.fn().mockResolvedValue(undefined),
-			},
-		},
-	};
-});
+vi.mock("../../lib/bridge", () => ({
+	aoBridge: { app: { chooseDirectory: chooseDirectoryMock } },
+}));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@tanstack/react-router")>();
