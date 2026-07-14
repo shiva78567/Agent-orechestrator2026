@@ -15,16 +15,6 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: workspaceQueryMock,
 }));
 
-vi.mock("../lib/bridge", () => ({
-	aoBridge: {
-		updates: {
-			getStatus: vi.fn().mockResolvedValue({ state: "idle" }),
-			onStatus: vi.fn().mockReturnValue(() => undefined),
-			install: vi.fn().mockResolvedValue(undefined),
-		},
-	},
-}));
-
 import { SessionsBoard } from "./SessionsBoard";
 
 function renderBoard(projectId?: string) {
