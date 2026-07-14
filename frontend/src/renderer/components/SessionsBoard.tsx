@@ -107,6 +107,7 @@ export function SessionsBoard({ projectId }: SessionsBoardProps) {
 
 	const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ state: "idle" });
 	useEffect(() => {
+		if (!aoBridge.updates) return;
 		let live = true;
 		void aoBridge.updates.getStatus().then((s) => {
 			if (live) setUpdateStatus(s);
