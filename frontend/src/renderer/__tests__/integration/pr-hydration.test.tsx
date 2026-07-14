@@ -15,16 +15,6 @@ vi.mock("../../lib/api-client", () => ({
 	hasTrustedApiBaseUrl: () => true,
 }));
 
-vi.mock("../../lib/bridge", () => ({
-	aoBridge: {
-		updates: {
-			getStatus: async () => ({ state: "idle" }),
-			onStatus: () => () => undefined,
-			install: async () => undefined,
-		},
-	},
-}));
-
 vi.mock("@tanstack/react-router", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@tanstack/react-router")>();
 	return { ...actual, useNavigate: () => navigateMock };
