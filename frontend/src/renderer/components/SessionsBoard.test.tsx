@@ -2,9 +2,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { navigateMock, workspaceQueryMock } = vi.hoisted(() => ({
+const { navigateMock, workspaceQueryMock, updatesMock } = vi.hoisted(() => ({
 	navigateMock: vi.fn(),
 	workspaceQueryMock: vi.fn(),
+	updatesMock: {
+		getStatus: vi.fn().mockResolvedValue({ state: "idle" }),
+		onStatus: vi.fn().mockReturnValue(() => undefined),
+		install: vi.fn().mockResolvedValue(undefined),
+	},
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -13,6 +18,10 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: workspaceQueryMock,
+}));
+
+vi.mock("../lib/bridge", () => ({
+	aoBridge: { updates: updatesMock },
 }));
 
 import { SessionsBoard } from "./SessionsBoard";
@@ -29,6 +38,9 @@ function renderBoard(projectId?: string) {
 beforeEach(() => {
 	navigateMock.mockReset();
 	workspaceQueryMock.mockReset().mockReturnValue({ data: [], isError: false });
+	updatesMock.getStatus.mockReset().mockResolvedValue({ state: "idle" });
+	updatesMock.onStatus.mockReset().mockReturnValue(() => undefined);
+	updatesMock.install.mockReset().mockResolvedValue(undefined);
 });
 
 describe("SessionsBoard", () => {
