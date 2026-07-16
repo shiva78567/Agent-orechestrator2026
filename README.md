@@ -24,6 +24,30 @@ Agent Orchestrator is a meta-harness agent IDE for running AI coding agents in p
 
 The agents still do the coding. AO provides the harness around them: isolated workspaces, live terminal access, session state, PR awareness, and automatic loops that send CI failures, review comments, and merge conflicts back to the right agent. Instead of manually coordinating a pile of agent terminals, AO turns parallel agent work into a managed workflow.
 
+## Integrations
+
+### Hermes (Discord / Telegram)
+
+Control Agent Orchestrator from chat using the [Hermes](https://github.com/NousResearch/hermes-agent) plugin — spawn agents, check status, manage issues, and merge PRs without leaving Discord or Telegram. 17 tools + 1 context-injection hook.
+
+**Install:**
+
+```bash
+pip install hermes-ao
+```
+
+**Configure** (add to your shell profile or `~/.hermes/.env`):
+
+```bash
+export AO_CWD=/path/to/your/project          # where agent-orchestrator.yaml lives (required)
+export AO_API_URL=http://localhost:3000        # AO server URL (default: http://127.0.0.1:3000)
+export AO_PUBLIC_URL=http://your-server:3000   # public dashboard URL for links (optional)
+```
+
+**Restart Hermes** and you're set. Say "what's happening?" to see live sessions, "spawn #42" to start an agent, or "doctor" to run health checks.
+
+See the [plugin repo](https://github.com/illegalcall/hermes-plugin-agent-orchestrator) for the full tool list, architecture details, and alternative install methods.
+
 ## Why Agent Orchestrator?
 
 AI coding agents become much more useful when they can work in parallel, but parallel work gets messy quickly. Branches overlap, terminals get lost, CI failures need follow-up, review comments need replies, and merge conflicts have to reach the right worker.
