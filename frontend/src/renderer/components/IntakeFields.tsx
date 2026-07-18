@@ -27,9 +27,10 @@ export type IntakeForm = {
 // blank intake serializes to `undefined` (omit) rather than an empty object the
 // daemon would persist.
 export function buildIntake(form: IntakeForm): TrackerIntakeConfig | undefined {
+	if (!form.enabled) return undefined;
 	const next: TrackerIntakeConfig = {
-		enabled: form.enabled || undefined,
-		provider: form.enabled ? "github" : undefined,
+		enabled: true,
+		provider: "github",
 		repo: form.repo.trim() || undefined,
 		labels: form.labels.length > 0 ? form.labels : undefined,
 	};
@@ -44,18 +45,20 @@ export function deriveGitHubRepo(remote?: string): string | undefined {
 	const trimmed = remote?.trim();
 	if (!trimmed) return undefined;
 	let path: string | undefined;
-	if (trimmed.startsWith("git@")) {
-		const [hostPart, repoPath] = trimmed.slice("git@".length).split(":", 2);
-		if (!isGitHubHost(hostPart)) return undefined;
-		path = repoPath;
-	} else {
-		try {
-			const url = new URL(trimmed);
+	try {
+		const url = new URL(trimmed);
+		if (url.host) {
 			if (!isGitHubHost(url.host)) return undefined;
 			path = url.pathname;
-		} catch {
-			path = trimmed;
 		}
+	} catch {
+		// Fall through to scp-like parsing below.
+	}
+	if (!path) {
+		const scp = parseSCPRemote(trimmed);
+		if (!scp) return undefined;
+		if (!isGitHubHost(scp.host)) return undefined;
+		path = scp.path;
 	}
 	if (!path) return undefined;
 	const parts = path
@@ -74,6 +77,17 @@ function isGitHubHost(host: string): boolean {
 		.toLowerCase()
 		.replace(/^www\./, "");
 	return normalized === "github.com" || normalized.endsWith(".github.com") || normalized.endsWith(".ghe.io");
+}
+
+function parseSCPRemote(remote: string): { host: string; path: string } | undefined {
+	const colon = remote.indexOf(":");
+	if (colon <= 0 || colon === remote.length - 1) return undefined;
+	const prefix = remote.slice(0, colon);
+	const path = remote.slice(colon + 1);
+	if (prefix.includes("/") || path.startsWith("//")) return undefined;
+	const at = prefix.lastIndexOf("@");
+	const host = (at >= 0 ? prefix.slice(at + 1) : prefix).trim();
+	return host ? { host, path } : undefined;
 }
 
 // IntakeFields renders the shared "Tracker intake" controls: an enable checkbox
@@ -178,7 +192,7 @@ export function IntakeFields({
 					)}
 					{projectId ? (
 						<>
-							<IntakeField label="Labels">
+							<IntakeField label="Labels" hint="Matches any selected label. No labels includes all.">
 								<LabelPicker projectId={projectId} value={form.labels} onChange={(labels) => onChange({ labels })} />
 							</IntakeField>
 							<MatchingIssuesPreview projectId={projectId} labels={form.labels} />
@@ -190,12 +204,40 @@ export function IntakeFields({
 	);
 }
 
-function IntakeField({ label, htmlFor, children }: { label: string; htmlFor?: string; children: React.ReactNode }) {
+function IntakeField({
+	label,
+	htmlFor,
+	hint,
+	children,
+}: {
+	label: string;
+	htmlFor?: string;
+	hint?: string;
+	children: React.ReactNode;
+}) {
 	return (
 		<div className="flex min-w-0 flex-col gap-1.5">
-			<Label htmlFor={htmlFor} className="text-[12px] text-muted-foreground">
-				{label}
-			</Label>
+			<div className="flex items-center gap-1.5">
+				<Label htmlFor={htmlFor} className="text-[12px] text-muted-foreground">
+					{label}
+				</Label>
+				{hint ? (
+					<TooltipProvider delayDuration={0}>
+						<Tooltip>
+							<TooltipTrigger asChild>
+								<button
+									type="button"
+									className="grid size-4 place-items-center rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-none"
+									aria-label={`${label} help`}
+								>
+									<Info className="size-3.5" aria-hidden="true" />
+								</button>
+							</TooltipTrigger>
+							<TooltipContent>{hint}</TooltipContent>
+						</Tooltip>
+					</TooltipProvider>
+				) : null}
+			</div>
 			{children}
 		</div>
 	);
