@@ -328,6 +328,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Sess
 		IssueID:          string(cfg.IssueID),
 		Config:           agentConfig,
 		Permissions:      agentConfig.Permissions,
+		Env:              env,
 	}
 	delivery, err := agent.GetPromptDeliveryStrategy(ctx, launchCfg)
 	if err != nil {
@@ -335,6 +336,15 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Sess
 		m.rollbackSpawnSeedRow(ctx, id)
 		return domain.SessionRecord{}, fmt.Errorf("spawn %s: prompt delivery: %w", id, err)
 	}
+	agentSessionID := ""
+	if preallocator, ok := agent.(agentSessionPreallocator); ok {
+		if allocatedID, err := preallocator.PreallocateAgentSession(ctx, launchCfg); err != nil {
+			m.logger.Warn("spawn: preallocate agent session failed; launching fresh", "sessionID", id, "harness", cfg.Harness, "error", err)
+		} else {
+			agentSessionID = strings.TrimSpace(allocatedID)
+		}
+	}
+	launchCfg.AgentSessionID = agentSessionID
 	if delivery == ports.PromptDeliveryAfterStart {
 		launchCfg.Prompt = ""
 	}
@@ -365,7 +375,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Sess
 		return domain.SessionRecord{}, fmt.Errorf("spawn %s: runtime: %w", id, err)
 	}
 
-	metadata := domain.SessionMetadata{Branch: ws.Branch, WorkspacePath: ws.Path, RuntimeHandleID: handle.ID, Prompt: prompt}
+	metadata := domain.SessionMetadata{Branch: ws.Branch, WorkspacePath: ws.Path, RuntimeHandleID: handle.ID, AgentSessionID: agentSessionID, Prompt: prompt}
 	if err := m.lcm.MarkSpawned(ctx, id, metadata); err != nil {
 		_ = m.runtime.Destroy(ctx, handle)
 		m.rollbackPreparedSpawnWorkspace(ctx, rec, ws, workspaceProject)
@@ -880,6 +890,8 @@ func (m *Manager) relaunchRestoredSession(ctx context.Context, rec domain.Sessio
 			SystemPromptFile: systemPromptFile,
 			Config:           agentConfig,
 			Permissions:      agentConfig.Permissions,
+			AgentSessionID:   rec.Metadata.AgentSessionID,
+			Env:              env,
 		}
 		if err := m.deliverAfterStartPrompt(ctx, agent, launchCfg, handle, rec.ID, rec.Metadata.Prompt); err != nil {
 			_ = m.runtime.Destroy(ctx, handle)
@@ -2228,6 +2240,12 @@ type runtimeEnvAugmenter interface {
 	AugmentRuntimeEnv(env map[string]string, dataDir string)
 }
 
+// agentSessionPreallocator is an optional single-consumer capability for
+// adapters whose native CLI can create a resumable transcript id before launch.
+type agentSessionPreallocator interface {
+	PreallocateAgentSession(ctx context.Context, cfg ports.LaunchConfig) (agentSessionID string, err error)
+}
+
 func (m *Manager) augmentAgentRuntimeEnv(agent ports.Agent, env map[string]string) {
 	if augmenter, ok := agent.(runtimeEnvAugmenter); ok {
 		augmenter.AugmentRuntimeEnv(env, m.dataDir)
@@ -2419,7 +2437,8 @@ func restoreArgv(ctx context.Context, agent ports.Agent, id domain.SessionID, wo
 		WorkspacePath: workspacePath,
 		Metadata:      map[string]string{ports.MetadataKeyAgentSessionID: meta.AgentSessionID},
 	}
-	cmd, ok, err := agent.GetRestoreCommand(ctx, ports.RestoreConfig{Session: ref, Kind: kind, SystemPrompt: systemPrompt, SystemPromptFile: systemPromptFile, Config: agentConfig, Permissions: agentConfig.Permissions})
+	restoreCfg := ports.RestoreConfig{Session: ref, Kind: kind, SystemPrompt: systemPrompt, SystemPromptFile: systemPromptFile, Config: agentConfig, Permissions: agentConfig.Permissions}
+	cmd, ok, err := agent.GetRestoreCommand(ctx, restoreCfg)
 	if err != nil {
 		return nil, "", fmt.Errorf("restore command: %w", err)
 	}

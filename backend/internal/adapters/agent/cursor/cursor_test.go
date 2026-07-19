@@ -4,14 +4,29 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
+
+func init() {
+	if os.Getenv("AO_CURSOR_CREATE_CHAT_HELPER") != "1" {
+		return
+	}
+	output := os.Getenv("AO_CURSOR_CREATE_CHAT_HELPER_OUTPUT")
+	if output == "" {
+		output = "chat-helper-123"
+	}
+	fmt.Fprintln(os.Stdout, output)
+	_ = os.Stdout.Sync()
+	select {}
+}
 
 func TestGetLaunchCommandBuildsArgv(t *testing.T) {
 	plugin := &Plugin{resolvedBinary: "cursor-agent"}
@@ -39,6 +54,29 @@ func TestGetLaunchCommandBuildsArgv(t *testing.T) {
 	}
 }
 
+func TestGetLaunchCommandUsesPreallocatedAgentSessionID(t *testing.T) {
+	plugin := &Plugin{resolvedBinary: "cursor-agent"}
+
+	cmd, err := plugin.GetLaunchCommand(context.Background(), ports.LaunchConfig{
+		AgentSessionID: "chat-123",
+		Permissions:    ports.PermissionModeBypassPermissions,
+		Prompt:         "-fix this",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{
+		"cursor-agent",
+		"--yolo",
+		"--resume", "chat-123",
+		"--", "-fix this",
+	}
+	if !reflect.DeepEqual(cmd, want) {
+		t.Fatalf("unexpected command\nwant: %#v\n got: %#v", want, cmd)
+	}
+}
+
 func TestGetLaunchCommandOmitsPromptWhenEmpty(t *testing.T) {
 	plugin := &Plugin{resolvedBinary: "cursor-agent"}
 
@@ -52,6 +90,128 @@ func TestGetLaunchCommandOmitsPromptWhenEmpty(t *testing.T) {
 	want := []string{"cursor-agent"}
 	if !reflect.DeepEqual(cmd, want) {
 		t.Fatalf("unexpected command\nwant: %#v\n got: %#v", want, cmd)
+	}
+}
+
+func TestPreallocateAgentSessionRunsCreateChatWithCursorDataDir(t *testing.T) {
+	plugin := &Plugin{resolvedBinary: "cursor-agent"}
+	var gotBinary string
+	var gotArgs []string
+	var gotEnv map[string]string
+	runCursorCommand = func(_ context.Context, binary string, args []string, env map[string]string) ([]byte, error) {
+		gotBinary = binary
+		gotArgs = append([]string(nil), args...)
+		gotEnv = env
+		return []byte("chat-123\n"), nil
+	}
+	t.Cleanup(func() { runCursorCommand = defaultRunCursorCommand })
+	dataDir := t.TempDir()
+
+	id, err := plugin.PreallocateAgentSession(context.Background(), ports.LaunchConfig{
+		DataDir: dataDir,
+		Env:     map[string]string{"KEEP": "1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "chat-123" {
+		t.Fatalf("id = %q, want chat-123", id)
+	}
+	if gotBinary != "cursor-agent" {
+		t.Fatalf("binary = %q, want cursor-agent", gotBinary)
+	}
+	if !reflect.DeepEqual(gotArgs, []string{"create-chat"}) {
+		t.Fatalf("args = %#v, want create-chat", gotArgs)
+	}
+	if gotEnv["KEEP"] != "1" {
+		t.Fatalf("env KEEP = %q, want 1", gotEnv["KEEP"])
+	}
+	if gotEnv[cursorDataDirEnv] != cursorDataDir(dataDir) {
+		t.Fatalf("%s = %q, want %q", cursorDataDirEnv, gotEnv[cursorDataDirEnv], cursorDataDir(dataDir))
+	}
+}
+
+func TestPreallocateAgentSessionHonorsCursorDataDirOverride(t *testing.T) {
+	plugin := &Plugin{resolvedBinary: "cursor-agent"}
+	var gotEnv map[string]string
+	runCursorCommand = func(_ context.Context, _ string, _ []string, env map[string]string) ([]byte, error) {
+		gotEnv = env
+		return []byte("chat-123"), nil
+	}
+	t.Cleanup(func() { runCursorCommand = defaultRunCursorCommand })
+
+	if _, err := plugin.PreallocateAgentSession(context.Background(), ports.LaunchConfig{
+		DataDir: t.TempDir(),
+		Env:     map[string]string{cursorDataDirEnv: "/custom/cursor"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if gotEnv[cursorDataDirEnv] != "/custom/cursor" {
+		t.Fatalf("%s = %q, want override", cursorDataDirEnv, gotEnv[cursorDataDirEnv])
+	}
+}
+
+func TestPreallocateAgentSessionReadsIDFromLongRunningCreateChat(t *testing.T) {
+	plugin := &Plugin{resolvedBinary: os.Args[0]}
+	oldRunner := runCursorCommand
+	runCursorCommand = defaultRunCursorCommand
+	t.Cleanup(func() { runCursorCommand = oldRunner })
+
+	start := time.Now()
+	id, err := plugin.PreallocateAgentSession(context.Background(), ports.LaunchConfig{
+		Env: map[string]string{"AO_CURSOR_CREATE_CHAT_HELPER": "1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "chat-helper-123" {
+		t.Fatalf("id = %q, want chat-helper-123", id)
+	}
+	if elapsed := time.Since(start); elapsed >= createChatIDTimeout {
+		t.Fatalf("PreallocateAgentSession took %s, want less than %s", elapsed, createChatIDTimeout)
+	}
+}
+
+func TestPreallocateAgentSessionRejectsMultiWordLongRunningCreateChatOutput(t *testing.T) {
+	plugin := &Plugin{resolvedBinary: os.Args[0]}
+	oldRunner := runCursorCommand
+	runCursorCommand = defaultRunCursorCommand
+	t.Cleanup(func() { runCursorCommand = oldRunner })
+
+	_, err := plugin.PreallocateAgentSession(context.Background(), ports.LaunchConfig{
+		Env: map[string]string{
+			"AO_CURSOR_CREATE_CHAT_HELPER":        "1",
+			"AO_CURSOR_CREATE_CHAT_HELPER_OUTPUT": "created chat-123",
+		},
+	})
+	if err == nil {
+		t.Fatal("PreallocateAgentSession err = nil, want malformed output error")
+	}
+	if !strings.Contains(err.Error(), "malformed chat id") {
+		t.Fatalf("PreallocateAgentSession err = %v, want malformed output error", err)
+	}
+}
+
+func TestPreallocateAgentSessionRejectsMalformedCreateChatOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		out  string
+	}{
+		{name: "empty", out: " \n"},
+		{name: "multiple fields", out: "created chat-123\n"},
+		{name: "overlong", out: strings.Repeat("a", 257)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin := &Plugin{resolvedBinary: "cursor-agent"}
+			runCursorCommand = func(context.Context, string, []string, map[string]string) ([]byte, error) {
+				return []byte(tc.out), nil
+			}
+			t.Cleanup(func() { runCursorCommand = defaultRunCursorCommand })
+
+			if _, err := plugin.PreallocateAgentSession(context.Background(), ports.LaunchConfig{}); err == nil {
+				t.Fatal("PreallocateAgentSession err = nil, want malformed output error")
+			}
+		})
 	}
 }
 
