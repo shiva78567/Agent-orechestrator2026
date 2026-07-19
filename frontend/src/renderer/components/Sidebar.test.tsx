@@ -570,6 +570,19 @@ describe("Sidebar", () => {
 		expect(await screen.findByRole("menuitem", { name: /settings/i })).toBeInTheDocument();
 	});
 
+	it("opens the command palette from the footer Search item (enabled builds)", async () => {
+		const user = userEvent.setup();
+		act(() => useUiStore.setState({ isCommandPaletteOpen: false }));
+		renderSidebar();
+
+		await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
+		const searchItem = await screen.findByRole("menuitem", { name: /search/i });
+		expect(searchItem).toHaveTextContent(/⌘K|Ctrl\+K/);
+
+		await user.click(searchItem);
+		await waitFor(() => expect(useUiStore.getState().isCommandPaletteOpen).toBe(true));
+	});
+
 	it("shows needs-auth agents as unavailable while keeping authorized agents selectable", async () => {
 		const user = userEvent.setup();
 		const onCreateProject = vi.fn().mockResolvedValue(undefined) as CreateProjectHandler;
