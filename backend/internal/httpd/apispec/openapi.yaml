@@ -2880,8 +2880,12 @@ components:
       type: object
     SessionResponse:
       properties:
+        promptBytes:
+          type: integer
         session:
           $ref: '#/components/schemas/ControllersSessionView'
+        systemPromptBytes:
+          type: integer
       required:
       - session
       type: object
