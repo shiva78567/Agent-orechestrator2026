@@ -75,6 +75,10 @@ export function NotificationCenter({ style }: NotificationCenterProps) {
 	const [actionError, setActionError] = useState<string | null>(null);
 	const notifications = useMemo(() => notificationsQuery.data ?? [], [notificationsQuery.data]);
 	const unreadCount = notifications.length;
+
+	useEffect(() => {
+		void aoBridge.notifications.setBadge(unreadCount);
+	}, [unreadCount]);
 	const openTarget = useNotificationTargetNavigation();
 
 	const markOneRead = async (id: string) => {
