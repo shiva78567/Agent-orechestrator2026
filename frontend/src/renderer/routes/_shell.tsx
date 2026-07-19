@@ -54,6 +54,7 @@ export function createProjectConfig(input: CreateProjectConfigInput): components
 	};
 }
 
+const isMac = typeof navigator !== "undefined" && /Mac|iPod|iPhone|iPad/.test(navigator.userAgent);
 const isLinux =
 	typeof navigator !== "undefined" &&
 	((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.platform)
@@ -88,6 +89,8 @@ function ShellLayout() {
 	const isSessionRoute =
 		Boolean(matchRoute({ to: "/projects/$projectId/sessions/$sessionId", fuzzy: true })) ||
 		Boolean(matchRoute({ to: "/sessions/$sessionId", fuzzy: true }));
+	// First-launch root board only — not /prs or other shell routes with zero projects.
+	const isWelcomeBoard = Boolean(matchRoute({ to: "/" })) && workspaces.length === 0;
 	const setProjectRestarting = useUiStore((state) => state.setProjectRestarting);
 	const orchestratorReplacementErrors = useUiStore((state) => state.orchestratorReplacementErrors);
 	const setOrchestratorReplacementError = useUiStore((state) => state.setOrchestratorReplacementError);
@@ -325,7 +328,7 @@ function ShellLayout() {
 				{/* Windows-only custom title bar (logo + File/Edit/View/… menu); paints
             the chrome the frameless window drops. Renders null on macOS/Linux. */}
 				<WindowTitlebar />
-				<ShellTopbar />
+				{!isWelcomeBoard ? <ShellTopbar /> : null}
 				{/* Controlled by the ui-store so TitlebarNav / Topbar toggles (which
             call the store directly) stay in sync. --sidebar-width chains to
             the drag-resizable --ao-sidebar-w set on :root by useResizable. */}
@@ -340,9 +343,15 @@ function ShellLayout() {
 						} as CSSProperties
 					}
 				>
+					{/* Hang the fixed sidebar below shell chrome: macOS TitlebarNav
+            band (56px) on every Mac route; Windows WindowTitlebar (36px) on
+            welcome where ShellTopbar is hidden; otherwise the usual topbar
+            rules (Linux boards skip the offset). */}
 					<Sidebar
 						daemonStatus={daemonStatus}
-						underTopbar={isLinux ? isSessionRoute : true}
+						hideEdgeBorder={isWelcomeBoard}
+						underTopbar={isMac || (!isWelcomeBoard && (isLinux ? isSessionRoute : true))}
+						underWindowTitlebar={isWelcomeBoard && !isMac && !isLinux}
 						onCreateProject={createProject}
 						onInitializeProject={initializeProjectRepository}
 						onRemoveProject={removeProject}
@@ -354,15 +363,29 @@ function ShellLayout() {
 							<Outlet />
 						</div>
 					</main>
+					{/* When ShellTopbar is hidden on the welcome board, keep a macOS
+              window-drag strip in the same 56px band — otherwise only
+              TitlebarNav's no-drag buttons remain and the top chrome can't
+              move the window. Invisible/fixed so the start-page layout is
+              unchanged. */}
+					{isWelcomeBoard && isMac ? (
+						<div
+							aria-hidden="true"
+							className="fixed inset-x-0 top-0 z-chrome h-toolbar"
+							style={{ WebkitAppRegion: "drag" } as CSSProperties}
+						/>
+					) : null}
 					{/* Fixed macOS titlebar cluster beside the traffic lights — rendered
               once here so the toggle/history buttons never move when the
-              sidebar collapses or expands. MUST come after the topbar in the
-              DOM: Electron builds the window-drag region in document order
-              (drag rects add, no-drag rects subtract), so the cluster's
-              no-drag holes only survive if they're processed after the drag
-              strips they overlap. Rendered first, real clicks get swallowed
-              by window-drag even though DOM hit-testing looks correct. */}
-					<TitlebarNav />
+              sidebar collapses or expands. History arrows stay visible but
+              locked on the empty start page. MUST come after the drag strip
+              (ShellTopbar or the welcome substitute) in the DOM: Electron
+              builds the window-drag region in document order (drag rects add,
+              no-drag rects subtract), so the cluster's no-drag holes only
+              survive if they're processed after the drag strips they overlap.
+              Rendered first, real clicks get swallowed by window-drag even
+              though DOM hit-testing looks correct. */}
+					<TitlebarNav historyLocked={isWelcomeBoard} />
 				</SidebarProvider>
 				<OrchestratorReplacementDialog
 					error={replacementErrorProjectId ? orchestratorReplacementErrors[replacementErrorProjectId] : undefined}
