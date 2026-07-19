@@ -13,7 +13,7 @@ export function GlobalSettingsForm() {
 	const navigate = useNavigate();
 
 	return (
-		<div className="flex h-full min-h-0 flex-col bg-background text-foreground">
+		<div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-testid="settings-page">
 			<DashboardSubhead
 				title="Global settings"
 				subtitle="Settings that apply across all projects"
