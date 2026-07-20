@@ -28,6 +28,7 @@ function configureFeed(channel: UpdateChannel): void {
 }
 
 let lastStatus: UpdateStatus = { state: "idle" };
+let independentStatusRevision = 0;
 let eventsWired = false;
 
 // Staged-update tracking for the escalation evaluator: set on update-downloaded,
@@ -38,14 +39,29 @@ let stagedAtMs: number | undefined;
 let stagedEscalated = false;
 let escalationTimer: ReturnType<typeof setInterval> | undefined;
 let escalationStateDir: string | undefined;
+const AUTOMATIC_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+let automaticUpdateTimer: ReturnType<typeof setInterval> | undefined;
+let activeUpdaterOperation: "automatic-check" | "manual-check" | "manual-download" | undefined;
+let automaticCheckPreviousStatus: { status: UpdateStatus; independentRevision: number } | undefined;
+let updaterOperationQueue: Promise<void> = Promise.resolve();
 
 // broadcast pushes the latest update status to every renderer window so the
 // Global Settings Updates section can reflect check/download progress live.
-function broadcast(status: UpdateStatus): void {
+function broadcast(status: UpdateStatus, owner: "independent" | "automatic-operation" = "independent"): void {
+	if (owner === "independent") {
+		independentStatusRevision += 1;
+		if (activeUpdaterOperation === "automatic-check" && automaticCheckPreviousStatus !== undefined) {
+			automaticCheckPreviousStatus = { status, independentRevision: independentStatusRevision };
+		}
+	}
 	lastStatus = status;
 	for (const win of BrowserWindow.getAllWindows()) {
 		if (!win.isDestroyed()) win.webContents.send("updates:status", status);
 	}
+}
+
+function broadcastUpdaterStatus(status: UpdateStatus): void {
+	broadcast(status, activeUpdaterOperation === "automatic-check" ? "automatic-operation" : "independent");
 }
 
 // --- Read-only release-feed helpers (packaged app only; every failure is silent).
@@ -153,6 +169,32 @@ function stopEscalationTimer(): void {
 	}
 }
 
+function restoreAutomaticCheckPreviousStatus(): void {
+	if (automaticCheckPreviousStatus === undefined) return;
+	const { status, independentRevision } = automaticCheckPreviousStatus;
+	automaticCheckPreviousStatus = undefined;
+	if (independentStatusRevision !== independentRevision) return;
+	broadcast(status);
+}
+
+async function runSerializedUpdaterOperation(
+	operation: "automatic-check" | "manual-check" | "manual-download",
+	runOperation: () => Promise<void>,
+): Promise<void> {
+	const run = async () => {
+		activeUpdaterOperation = operation;
+		try {
+			await runOperation();
+		} finally {
+			activeUpdaterOperation = undefined;
+			if (operation === "automatic-check") automaticCheckPreviousStatus = undefined;
+		}
+	};
+	const queued = updaterOperationQueue.then(run, run);
+	updaterOperationQueue = queued.catch(() => undefined);
+	await queued;
+}
+
 // wireUpdaterEvents registers electron-updater listeners once and forwards each
 // to the renderer as an UpdateStatus. Idempotent: safe to call on every entry
 // point (launch auto-check and manual check).
@@ -162,30 +204,39 @@ function wireUpdaterEvents(): void {
 	// With a build staged, "checking" briefly hides the sidebar restart row; that
 	// is acceptable and self-healing: the available / not-available handlers below
 	// restore the enriched downloaded status right after.
-	autoUpdater.on("checking-for-update", () => broadcast({ state: "checking" }));
+	autoUpdater.on("checking-for-update", () => {
+		if (activeUpdaterOperation === "automatic-check" && automaticCheckPreviousStatus === undefined) {
+			const status = lastStatus;
+			broadcastUpdaterStatus({ state: "checking" });
+			automaticCheckPreviousStatus = { status, independentRevision: independentStatusRevision };
+			return;
+		}
+		broadcastUpdaterStatus({ state: "checking" });
+	});
 	autoUpdater.on("update-available", (info) => {
 		// A manual re-check reports the already-staged build as merely "available"
 		// (autoDownload is off on that path). It is still in cache and installs on
 		// quit, so keep the richer downloaded status instead of hiding the row.
 		if (stagedAtMs !== undefined && info?.version === stagedVersion) {
-			broadcast(stagedDownloadedStatus());
+			broadcastUpdaterStatus(stagedDownloadedStatus());
 			return;
 		}
-		broadcast({ state: "available", version: info?.version });
+		broadcastUpdaterStatus({ state: "available", version: info?.version });
 	});
 	autoUpdater.on("update-not-available", () => {
-		broadcast({ state: "not-available" });
+		broadcastUpdaterStatus({ state: "not-available" });
 		// The staged build outlives a "nothing newer" answer (e.g. after a channel
 		// switch); follow up so the restart row returns.
-		if (stagedAtMs !== undefined) broadcast(stagedDownloadedStatus());
+		if (stagedAtMs !== undefined) broadcastUpdaterStatus(stagedDownloadedStatus());
 	});
 	autoUpdater.on("download-progress", (p) =>
-		broadcast({ state: "downloading", percent: Math.max(0, Math.min(100, Math.round(p?.percent ?? 0))) }),
+		broadcastUpdaterStatus({ state: "downloading", percent: Math.max(0, Math.min(100, Math.round(p?.percent ?? 0))) }),
 	);
 	autoUpdater.on("update-downloaded", (info) => {
 		stagedVersion = info?.version;
 		stagedAtMs = Date.now();
 		stagedEscalated = false;
+		automaticCheckPreviousStatus = undefined;
 		broadcast(stagedDownloadedStatus());
 		// Evaluate now (nightly can escalate immediately), then every 30 minutes
 		// while the update sits uninstalled. unref so the timer never holds the
@@ -197,6 +248,11 @@ function wireUpdaterEvents(): void {
 	});
 	autoUpdater.on("error", (err) => {
 		// Never crash on update failure (offline, unsigned macOS, etc.).
+		if (activeUpdaterOperation === "automatic-check") {
+			console.error("auto-update check failed:", err);
+			restoreAutomaticCheckPreviousStatus();
+			return;
+		}
 		broadcast({ state: "error", message: err?.message ?? String(err) });
 	});
 }
@@ -205,24 +261,41 @@ export function getUpdateStatus(): UpdateStatus {
 	return lastStatus;
 }
 
+async function runAutomaticUpdateCheck(stateDir: string): Promise<boolean> {
+	let shouldSchedule = true;
+	try {
+		await runSerializedUpdaterOperation("automatic-check", async () => {
+			const settings = await readUpdateSettings(stateDir);
+			if (!settings.enabled) {
+				shouldSchedule = false;
+				return;
+			}
+
+			escalationStateDir = stateDir;
+			wireUpdaterEvents();
+			configureFeed(settings.channel);
+			autoUpdater.autoDownload = true;
+			autoUpdater.autoInstallOnAppQuit = true;
+			const result = await autoUpdater.checkForUpdates();
+			if (result?.downloadPromise) await result.downloadPromise;
+		});
+	} catch (err) {
+		console.error("auto-update check failed:", err);
+	}
+	return shouldSchedule;
+}
+
+function schedulePeriodicAutomaticUpdateCheck(stateDir: string): void {
+	if (automaticUpdateTimer !== undefined) return;
+	automaticUpdateTimer = setInterval(() => void runAutomaticUpdateCheck(stateDir), AUTOMATIC_UPDATE_CHECK_INTERVAL_MS);
+	automaticUpdateTimer.unref?.();
+}
+
 // startAutoUpdates configures electron-updater from the user's ~/.ao settings.
 // It is a thin shell: all policy (channel, opt-in) comes from update-settings.
 // Caller guards on app.isPackaged.
 export async function startAutoUpdates(stateDir: string): Promise<void> {
-	const settings = await readUpdateSettings(stateDir);
-	if (!settings.enabled) return;
-
-	escalationStateDir = stateDir;
-	wireUpdaterEvents();
-	configureFeed(settings.channel);
-	autoUpdater.autoDownload = true;
-	autoUpdater.autoInstallOnAppQuit = true;
-
-	try {
-		await autoUpdater.checkForUpdates();
-	} catch (err) {
-		console.error("auto-update check failed:", err);
-	}
+	if (await runAutomaticUpdateCheck(stateDir)) schedulePeriodicAutomaticUpdateCheck(stateDir);
 }
 
 // checkForUpdatesNow runs a manual update check regardless of the auto-update
@@ -237,13 +310,15 @@ export async function checkForUpdatesNow(stateDir: string): Promise<void> {
 		broadcast({ state: "unsupported", message: "Updates are only available in the installed app." });
 		return;
 	}
-	const settings = await readUpdateSettings(stateDir);
-	configureFeed(settings.channel);
-	autoUpdater.autoDownload = false;
-	autoUpdater.autoInstallOnAppQuit = true;
 	broadcast({ state: "checking" });
 	try {
-		await autoUpdater.checkForUpdates();
+		await runSerializedUpdaterOperation("manual-check", async () => {
+			const settings = await readUpdateSettings(stateDir);
+			configureFeed(settings.channel);
+			autoUpdater.autoDownload = false;
+			autoUpdater.autoInstallOnAppQuit = true;
+			await autoUpdater.checkForUpdates();
+		});
 	} catch (err) {
 		broadcast({ state: "error", message: (err as Error)?.message ?? "Update check failed" });
 	}
@@ -257,7 +332,9 @@ export async function downloadUpdateNow(): Promise<void> {
 		return;
 	}
 	try {
-		await autoUpdater.downloadUpdate();
+		await runSerializedUpdaterOperation("manual-download", async () => {
+			await autoUpdater.downloadUpdate();
+		});
 	} catch (err) {
 		broadcast({ state: "error", message: (err as Error)?.message ?? "Download failed" });
 	}
