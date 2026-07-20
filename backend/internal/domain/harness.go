@@ -27,6 +27,7 @@ const (
 	HarnessKilocode   AgentHarness = "kilocode"
 	HarnessVibe       AgentHarness = "vibe"
 	HarnessPi         AgentHarness = "pi"
+	HarnessKimchi     AgentHarness = "kimchi"
 	HarnessAutohand   AgentHarness = "autohand"
 )
 
@@ -37,7 +38,7 @@ var AllHarnesses = []AgentHarness{
 	HarnessDroid, HarnessAmp, HarnessAgy, HarnessCrush, HarnessCursor, HarnessQwen,
 	HarnessCopilot, HarnessGoose, HarnessAuggie, HarnessContinue, HarnessDevin,
 	HarnessCline, HarnessKimi, HarnessKiro, HarnessKilocode, HarnessVibe, HarnessPi,
-	HarnessAutohand,
+	HarnessKimchi, HarnessAutohand,
 }
 
 // IsKnown reports whether h is one of the supported harnesses.
