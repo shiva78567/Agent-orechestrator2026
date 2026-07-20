@@ -82,6 +82,7 @@ export type AgentProvider =
 	| "kilocode"
 	| "vibe"
 	| "pi"
+	| "kimchi"
 	| "autohand";
 
 /** A file in a worker's worktree diff (drives the Git review rail). */
@@ -384,6 +385,7 @@ export function toAgentProvider(provider?: string): AgentProvider {
 		case "kilocode":
 		case "vibe":
 		case "pi":
+		case "kimchi":
 		case "autohand":
 			return provider;
 		default:
